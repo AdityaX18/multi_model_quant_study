@@ -148,8 +148,12 @@ def test_generate_prepares_next_level_early_and_cleans_up(tmp_path, monkeypatch)
 
     events = []
 
+    prefetched = threading.Event()
+
     def fake_obtain(m, quant, dest):
         events.append(("obtain", m["name"], quant))
+        if quant == "q4_k_m":
+            prefetched.set()
         dest.mkdir(parents=True, exist_ok=True)
         path = dest / f"{m['stem']}-{quant}.gguf"
         path.write_bytes(b"x")
@@ -164,7 +168,9 @@ def test_generate_prepares_next_level_early_and_cleans_up(tmp_path, monkeypatch)
             return self
 
         def __exit__(self, *a):
-            pass
+            if self.path.name == "a-i-fp16.gguf":
+                prefetched.wait(5)  # the prefetch runs on its own thread; give it time, but not forever
+            events.append(("exit", self.path.name))
 
     def fake_run_one(srv, cfg, model, quant, it, t, s):
         return {"key": f"{model}|{quant}|{it['id']}|{t}|{s}", "error": "none"}
@@ -182,7 +188,7 @@ def test_generate_prepares_next_level_early_and_cleans_up(tmp_path, monkeypatch)
     serves = [e for e in events if e[0] == "serve"]
     assert [e[1] for e in serves] == ["a-i-fp16.gguf", "a-i-q4_k_m.gguf", "b-i-fp16.gguf"]
     assert all(e[2] == 8090 for e in serves)
-    # the next level is requested before the current level's server starts
-    assert events.index(("obtain", "a", "q4_k_m")) < events.index(("serve", "a-i-fp16.gguf", 8090))
+    # the next level is prepared WHILE the current level's server is still running
+    assert events.index(("obtain", "a", "q4_k_m")) < events.index(("exit", "a-i-fp16.gguf"))
     assert not list((tmp_path / "models" / "t").glob("*.gguf"))  # everything deleted at the end
     assert run_grid.generate(cfg, tmp_path) and len(gen.read_text().splitlines()) == 6  # resume: no repeats

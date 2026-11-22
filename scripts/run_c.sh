@@ -13,6 +13,13 @@
 # GPU memory with both: about 37 GB of 48 at the peak (8B fp16 + cache, plus a 1.5B model).
 set -uo pipefail
 cd "$(dirname "$0")/.."
+# fail now, not at 3 am: the 8B step needs ~40 GB of free disk for a short time
+FREE_GB=$(( $(df -Pk . | awk 'NR==2 {print $4}') / 1024 / 1024 ))
+if [ "$FREE_GB" -lt 45 ]; then
+  echo "[run_c] STOP: only ${FREE_GB} GB free here, Run C needs about 45 GB. Free some space and re-run."
+  exit 1
+fi
+echo "[run_c] disk: ${FREE_GB} GB free, OK"
 bash scripts/run_full.sh configs/l40_run_c_control.json > run_c_control.log 2>&1 &
 CONTROL=$!
 echo "[run_c] control started in the background (log: run_c_control.log)"

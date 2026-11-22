@@ -21,7 +21,7 @@ built in the background, so the GPU does not sit idle between levels.
 New in this run: for each Llama size ONE full-precision file is downloaded (2.5, 6.4 and 16 GB) and the
 other levels are made on your machine by llama-quantize (about a minute each, on half the CPU cores).
 Peaks: disk about 40 GB for a short time (the 8B source is downloaded and converted while the 3B finishes),
-otherwise under 25 GB; GPU memory about 37 GB of 48. No Hugging Face token needed: the repos are public.
+otherwise under 25 GB (the script stops at once, with a message, if less than 45 GB is free); GPU memory about 37 GB of 48. No Hugging Face token needed: the repos are public.
 
 Lines to expect in `run_c.log`: `[build] llama-3.2-1b-instruct-q8_0.gguf: 1.32 GB` (a level was made),
 then the usual progress lines. Many `unparsed peg-native output` warnings in the Llama-1B server logs

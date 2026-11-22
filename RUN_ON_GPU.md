@@ -1,7 +1,37 @@
 # Running the grid on a big GPU (for Deepesh)
 
-Two separate runs, so each fits comfortably and you can do them on different days:
+## Run C, the last one (Llama family)
+Runs A and B are done. Run C repeats the same grid on a second model family, plus a control run that
+goes on at the same time. In the folder you already used for A and B:
+```bash
+git pull                                   # new code; your results/ folder is not touched
+bash scripts/setup_gpu.sh                  # builds llama-quantize next to llama-server; 12 tests should pass
+nohup bash scripts/run_c.sh > run_c.log 2>&1 &
+tail -f run_c.log                          # main run; the control writes to run_c_control.log
+```
+| Part | Config | What | Generations | Time (L40S) |
+|---|---|---|---|---|
+| main | `configs/l40_run_c.json` | Llama 3.2 1B, 3.2 3B, 3.1 8B, 7 levels each, same grid and 32 parallel requests as A/B | 299,880 | ~9 h |
+| control | `configs/l40_run_c_control.json` | Qwen2.5-1.5B + Llama-3.2-1B, fp16 and q4_k_m, T=0 twice, one request at a time, port 8090 | 6,720 | ~1 h, alongside the main run |
 
+How it saves time: both parts share the GPU (two servers, two ports, two model folders under
+`models/`), and while the GPU works on one quant level the next one is already being downloaded or
+built in the background, so the GPU does not sit idle between levels.
+
+New in this run: for each Llama size ONE full-precision file is downloaded (2.5, 6.4 and 16 GB) and the
+other levels are made on your machine by llama-quantize (about a minute each, on half the CPU cores).
+Peaks: disk about 40 GB for a short time (the 8B source is downloaded and converted while the 3B finishes),
+otherwise under 25 GB; GPU memory about 37 GB of 48. No Hugging Face token needed: the repos are public.
+
+Lines to expect in `run_c.log`: `[build] llama-3.2-1b-instruct-q8_0.gguf: 1.32 GB` (a level was made),
+then the usual progress lines. Many `unparsed peg-native output` warnings in the Llama-1B server logs
+are expected: that small model often writes its tool calls in the wrong shape, which is part of what
+we measure. If `[preflight]` says STOP, send me `run_c.log`, `run_c_control.log` and
+`results/l40-run-c/server-*.log`.
+
+Send back: `results/l40-run-c.tar.gz` and `results/l40-run-c-control.tar.gz`.
+
+## Runs A and B (done)
 | Run | Config | Models | Generations | Download in total | Disk at any moment |
 |---|---|---|---|---|---|
 | A | `configs/l40_run_a.json` | Qwen2.5 1.5B and 3B, 7 quant levels each | 199,920 | 32 GB | under 7 GB |
@@ -20,12 +50,12 @@ Each GGUF file is downloaded right before it is used and deleted as soon as its 
 
 ## Needs
 Linux, NVIDIA driver + CUDA toolkit (`nvcc --version` works), git, cmake, python3 with venv, internet.
-No Hugging Face login or token: the Qwen GGUF repos are public.
+No Hugging Face login or token: the Qwen and Llama GGUF repos used here are public.
 
 ## Steps
 ```bash
 git clone https://github.com/AdityaX18/multi_model_quant_study.git && cd multi_model_quant_study
-bash scripts/setup_gpu.sh                 # builds llama.cpp with CUDA, venv, 5 tests should pass
+bash scripts/setup_gpu.sh                 # builds llama.cpp with CUDA, venv, 12 tests should pass
 nohup bash scripts/run_full.sh configs/l40_run_a.json > run_a.log 2>&1 &
 tail -f run_a.log
 ```

@@ -16,6 +16,8 @@ Design choices that matter for the statistics (explained in README "Why the grid
   two runs. Two repeats measure that noise floor; any quantization effect must be larger than it.
 - temperature > 0 is run `samples` times with seeds seed+0, seed+1, ...; the same seeds are used for
   every quant level, so samples are paired across quant levels.
+- a tool call the server cannot parse is the model's failure: it is stored with error "malformed" and
+  never retried (see ModelOutputError in llama.py). Only server/network failures are retried.
 - at temperature 0 the top alternatives of the first tokens are stored, to measure how close each item
   was to "call the tool" versus "answer in text" (the decision margin).
 """
@@ -31,8 +33,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import bfcl
-from .fetch_models import fetch, remove
-from .llama import LlamaServer
+from .fetch_models import MODELS, built_path, obtain, remove
+from .llama import LlamaServer, ModelOutputError
 from .score import score
 
 
@@ -77,7 +79,15 @@ def run_one(srv: LlamaServer, cfg: dict, model: str, quant: str, it: dict, t: fl
         r = srv.chat(it["messages"], tools=it["tools"], temperature=t, seed=cfg.get("seed", 0) + s,
                      max_tokens=cfg.get("max_tokens", 256), top_logprobs=cfg.get("top_logprobs", 5) if t == 0 else 0)
         verdict = score(it, r["tool_calls"])
-    except Exception as e:  # recorded, never silently dropped; retried on the next run
+    except ModelOutputError as e:  # the model wrote a call the parser rejects: a model failure, final
+        try:  # keep the rejected text for diagnosis (see LlamaServer.raw_text); never affects the score
+            raw = srv.raw_text(it["messages"], tools=it["tools"], temperature=t, seed=cfg.get("seed", 0) + s,
+                               max_tokens=cfg.get("max_tokens", 256))
+        except Exception as e2:
+            raw = f"<raw_text failed: {e2!r}>"
+        r = {"content": "", "tool_calls": [], "parse_error": str(e), "raw_text": raw}
+        verdict = {"correct": False, "error": "malformed"}
+    except Exception as e:  # server/network trouble: recorded, never silently dropped; retried on the next run
         r = {"content": "", "tool_calls": [], "request_error": repr(e)}
         verdict = {"correct": False, "error": "request_failed"}
     return {"key": key, "model": model, "quant": quant, "item": it["id"], "category": it["category"],
@@ -97,47 +107,70 @@ def gpu_line() -> str:
         return ""
 
 
+def jobs_for(cfg: dict, items: list[dict], plan: list[tuple[float, int]], done: set[str]) -> list[tuple[dict, str, list]]:
+    """(model, quant, work still to do) in run order, skipping levels that are already finished."""
+    jobs = []
+    for m in cfg["models"]:
+        for quant in m["quants"]:
+            todo = [(it, t, s) for it in items for t, s in plan
+                    if f"{m['name']}|{quant}|{it['id']}|{t}|{s}" not in done]
+            if todo:
+                jobs.append((m, quant, todo))
+    return jobs
+
+
 def generate(cfg: dict, out: Path, limit_items: int | None = None, gen_name: str = "generations.jsonl",
              keep_models: bool | None = None) -> Path:
-    """Models are downloaded one quant level at a time, right before they are needed. With
-    "delete_after_use": true in the config the file is deleted as soon as its generations are on disk,
-    so peak disk use is one file (15 GB for the largest), not the whole ladder."""
+    """Run every (model, quant level) job; one llama-server per job, `parallel` requests in flight.
+
+    Model files: each run keeps its files in models/<run name>/, so two runs can share a machine
+    (Run C runs its control next to the main run). While the GPU works on one quant level, a background
+    thread already downloads or builds the NEXT one, so the GPU never waits for a download or for
+    llama-quantize. With "delete_after_use" each file is deleted once its generations are on disk; for a
+    built model the fp16 file is kept until that model's last level is done, since every level is made
+    from it."""
     delete = cfg.get("delete_after_use", False) if keep_models is None else not keep_models
+    dest = MODELS / cfg["name"]
     gen_path = out / gen_name
-    done = done_keys(gen_path)
     items = items_for(cfg)
     if limit_items:
         items = items[:limit_items]
     plan = plan_for(cfg)
+    jobs = jobs_for(cfg, items, plan, done_keys(gen_path))
     parallel = cfg.get("parallel", 1)
     lock = threading.Lock()
     t_start = time.time()
-    with gen_path.open("a", encoding="utf-8") as f:
-        for m in cfg["models"]:
-            for quant in m["quants"]:
-                todo = [(it, t, s) for it in items for t, s in plan
-                        if f"{m['name']}|{quant}|{it['id']}|{t}|{s}" not in done]
-                if not todo:
-                    continue
-                path = fetch(m["repo"], m["stem"], quant)
-                print(f"[generate] {m['name']} {quant}: {len(todo)} to do, {parallel} parallel", flush=True)
-                t0 = time.time()
-                with LlamaServer(path, ctx=cfg.get("ctx", 4096), parallel=parallel,
-                                 threads=cfg.get("threads"), gpu_layers=cfg.get("gpu_layers", 0),
-                                 binary=cfg.get("llama_server"), extra_args=cfg.get("server_args"),
-                                 log=out / f"server-{m['name']}-{quant}.log") as srv:
-                    with ThreadPoolExecutor(max_workers=parallel) as pool:
-                        futs = [pool.submit(run_one, srv, cfg, m["name"], quant, it, t, s) for it, t, s in todo]
-                        for i, fut in enumerate(as_completed(futs), 1):
-                            row = fut.result()
-                            with lock:
-                                f.write(json.dumps(row, ensure_ascii=False) + "\n")
-                                f.flush()
-                            if i % 200 == 0 or i == len(todo):
-                                rate = i / (time.time() - t0)
-                                print(f"  {m['name']} {quant}: {i}/{len(todo)}  {rate:.1f} gen/s  "
-                                      f"total {(time.time() - t_start) / 60:.1f} min{gpu_line()}", flush=True)
-                if delete:
-                    remove(path)
-                    print(f"[generate] deleted {path.name} to free disk", flush=True)
+    with gen_path.open("a", encoding="utf-8") as f, ThreadPoolExecutor(max_workers=1) as prep:
+        nxt = prep.submit(obtain, jobs[0][0], jobs[0][1], dest) if jobs else None
+        for j, (m, quant, todo) in enumerate(jobs):
+            path = nxt.result()  # usually ready already: it was prepared while the previous level ran
+            nxt = prep.submit(obtain, jobs[j + 1][0], jobs[j + 1][1], dest) if j + 1 < len(jobs) else None
+            print(f"[generate] {m['name']} {quant}: {len(todo)} to do, {parallel} parallel", flush=True)
+            t0 = time.time()
+            with LlamaServer(path, port=cfg.get("port", 8089), ctx=cfg.get("ctx", 4096), parallel=parallel,
+                             threads=cfg.get("threads"), gpu_layers=cfg.get("gpu_layers", 0),
+                             binary=cfg.get("llama_server"), extra_args=cfg.get("server_args"),
+                             log=out / f"server-{m['name']}-{quant}.log") as srv:
+                with ThreadPoolExecutor(max_workers=parallel) as pool:
+                    futs = [pool.submit(run_one, srv, cfg, m["name"], quant, it, t, s) for it, t, s in todo]
+                    for i, fut in enumerate(as_completed(futs), 1):
+                        row = fut.result()
+                        with lock:
+                            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                            f.flush()
+                        if i % 200 == 0 or i == len(todo):
+                            rate = i / (time.time() - t0)
+                            print(f"  {m['name']} {quant}: {i}/{len(todo)}  {rate:.1f} gen/s  "
+                                  f"total {(time.time() - t_start) / 60:.1f} min{gpu_line()}", flush=True)
+            if not delete:
+                continue
+            if not ("source" in m and quant == "fp16"):
+                remove(path)
+                print(f"[generate] deleted {path.name} to free disk", flush=True)
+            last_of_model = j + 1 == len(jobs) or jobs[j + 1][0]["name"] != m["name"]
+            if "source" in m and last_of_model:
+                ref = built_path(m, "fp16", dest)
+                if ref.exists():
+                    ref.unlink()
+                    print(f"[generate] deleted {ref.name} (all levels of {m['name']} done)", flush=True)
     return gen_path

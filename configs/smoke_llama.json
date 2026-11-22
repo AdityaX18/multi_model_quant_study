@@ -1,0 +1,31 @@
+{
+  "name": "smoke-llama",
+  "models": [
+    {
+      "name": "llama-3.2-1b",
+      "stem": "llama-3.2-1b-instruct",
+      "source": {
+        "repo": "unsloth/Llama-3.2-1B-Instruct-GGUF",
+        "file": "Llama-3.2-1B-Instruct-F16.gguf",
+        "type": "f16"
+      },
+      "quants": ["fp16", "q4_k_m", "q2_k"]
+    }
+  ],
+  "reference_quant": "fp16",
+  "items": {
+    "simple": 3,
+    "multiple": 2,
+    "irrelevance": 3
+  },
+  "temperatures": [0, 1.0],
+  "samples": 1,
+  "t0_repeats": 1,
+  "seed": 0,
+  "max_tokens": 128,
+  "top_logprobs": 5,
+  "ctx": 4096,
+  "gpu_layers": 0,
+  "parallel": 2,
+  "delete_after_use": true
+}

@@ -82,3 +82,57 @@ def score(item: dict, tool_calls: list[dict]) -> dict:
             if k not in args and "" not in options:
                 return {"correct": False, "error": "wrong_args"}
     return {"correct": True, "error": "none"}
+
+
+def _json_objects(text: str) -> list:
+    """Every top-level JSON value in `text`, e.g. two calls separated by ';'. Stops at the first junk."""
+    dec, out, i = json.JSONDecoder(), [], 0
+    while i < len(text):
+        while i < len(text) and text[i] in " \t\r\n;,":
+            i += 1
+        if i >= len(text):
+            break
+        try:
+            obj, i = dec.raw_decode(text, i)
+        except json.JSONDecodeError:
+            return out + ["<junk>"]
+        out.append(obj)
+    return out
+
+
+def unparsed_kind(raw: str | None) -> str:
+    """Why a reply was rejected, from its re-generated raw text (diagnosis only, never the score):
+    "wrapper"      valid JSON in the OpenAI tool-LIST shape {"type": "function", "function": {...}}: the model
+                   copied the format of the tool descriptions instead of the call format it was asked for;
+    "invalid_json" starts like a call but is not valid JSON (unbalanced braces, cut off at max_tokens, ...);
+    "other"        anything else (text mixed with calls, unknown shape);
+    "unknown"      no raw text (Runs A/B, or the re-generation failed)."""
+    if not raw or raw.startswith("<raw_text failed"):
+        return "unknown"
+    objs = _json_objects(raw.strip().removeprefix("<|python_tag|>"))
+    if not objs:
+        return "other"
+    if "<junk>" in objs:
+        return "invalid_json" if raw.lstrip().startswith("{") and len(objs) == 1 else "other"
+    if all(isinstance(o, dict) and o.get("type") == "function" and "function" in o for o in objs):
+        return "wrapper"
+    return "other"
+
+
+def score_row(item: dict, row: dict) -> dict | None:
+    """Grade one stored generation. Returns None for a row that must not be scored (a server or network
+    failure, which the next run regenerates).
+
+    A row the server could not parse ("parse_error") is a malformed call: wrong for every category,
+    an irrelevance item included, because the model did try to call a tool. Runs A and B predate the
+    parse_error field; there, a parser rejection was stored as request_failed with "HTTPError 500"
+    (checked in the server logs: both such rows in Run A were parser rejections), so those count too.
+    """
+    if row.get("error") == "request_failed":
+        if not str(row.get("request_error", "")).startswith("<HTTPError 500"):
+            return None
+        return {"correct": False, "error": "malformed", "n_calls": None, "unparsed": True, "unparsed_kind": "unknown"}
+    if row.get("parse_error"):
+        return {"correct": False, "error": "malformed", "n_calls": None, "unparsed": True,
+                "unparsed_kind": unparsed_kind(row.get("raw_text"))}
+    return {**score(item, row["tool_calls"]), "n_calls": len(row["tool_calls"]), "unparsed": False, "unparsed_kind": None}

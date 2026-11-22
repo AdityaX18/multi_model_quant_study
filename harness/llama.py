@@ -19,6 +19,21 @@ import urllib.request
 from pathlib import Path
 
 
+class ModelOutputError(Exception):
+    """The server could not parse what the model wrote into a tool call (HTTP 500 from llama.cpp's
+    tool-call parser). This is the MODEL's failure, a malformed call, not a server or network failure:
+    it is scored as "malformed" and never retried. Retrying would be wrong: at temperature > 0 a retry
+    draws a new sample, so only the models that happen to produce a parsable output the second time
+    would survive, and the broken outputs would silently disappear from the data."""
+
+
+def is_parser_rejection(status: int, message: str) -> bool:
+    """llama.cpp answers 500 with e.g. "The model produced output that does not match the expected
+    peg-native format" when its tool-call parser fails. Pure, so it is tested."""
+    m = message.lower()
+    return status == 500 and ("does not match the expected" in m or "failed to parse" in m)
+
+
 class LlamaServer:
     def __init__(self, model: str | Path, port: int = 8089, ctx: int = 4096, threads: int | None = None,
                  gpu_layers: int = 0, parallel: int = 1, binary: str | None = None,
@@ -58,6 +73,29 @@ class LlamaServer:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
 
+    def _post(self, path: str, body: dict, timeout: int = 600) -> dict:
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+
+    def raw_text(self, messages: list[dict], tools: list[dict] | None = None, temperature: float = 0.0,
+                 seed: int = 0, max_tokens: int = 256) -> str:
+        """What the model writes for this request, as plain text, with no tool-call parsing.
+
+        Used only after the parser rejected a reply, so the rejected text is kept for diagnosis. It is the
+        same prompt (the server's own chat template, via /apply-template), the same temperature and seed,
+        sent to /completion. It is a RE-generation, not the original reply: with batching the numbers can
+        differ slightly, so at temperature > 0 it is occasionally a different sample. The score of the row
+        does not depend on it; it only tells us WHY the call was malformed."""
+        body = {"messages": messages}
+        if tools:
+            body["tools"] = tools
+        prompt = self._post("/apply-template", body)["prompt"]
+        out = self._post("/completion", {"prompt": prompt, "temperature": temperature, "seed": seed,
+                                         "n_predict": max_tokens, "cache_prompt": False})
+        return out.get("content", "")
+
     def chat(self, messages: list[dict], tools: list[dict] | None = None, temperature: float = 0.0,
              seed: int = 0, max_tokens: int = 256, top_logprobs: int = 0, timeout: int = 600) -> dict:
         """One completion. Returns the message, timing from the server's own counters and, if asked,
@@ -72,8 +110,18 @@ class LlamaServer:
         req = urllib.request.Request(self.url + "/v1/chat/completions", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         t0 = time.perf_counter()
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            d = json.load(r)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                d = json.load(r)
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", "replace")
+            try:
+                message = json.loads(raw)["error"]["message"]
+            except (json.JSONDecodeError, KeyError, TypeError):
+                message = raw
+            if is_parser_rejection(e.code, message):
+                raise ModelOutputError(message) from None
+            raise RuntimeError(f"HTTP {e.code}: {message[:300]}") from None
         wall = time.perf_counter() - t0
         choice = d["choices"][0]
         msg = choice["message"]

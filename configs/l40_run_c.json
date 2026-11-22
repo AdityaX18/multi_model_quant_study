@@ -1,0 +1,51 @@
+{
+  "name": "l40-run-c",
+  "models": [
+    {
+      "name": "llama-3.2-1b",
+      "stem": "llama-3.2-1b-instruct",
+      "source": {
+        "repo": "unsloth/Llama-3.2-1B-Instruct-GGUF",
+        "file": "Llama-3.2-1B-Instruct-F16.gguf",
+        "type": "f16"
+      },
+      "quants": ["fp16", "q8_0", "q6_k", "q5_k_m", "q4_k_m", "q3_k_m", "q2_k"]
+    },
+    {
+      "name": "llama-3.2-3b",
+      "stem": "llama-3.2-3b-instruct",
+      "source": {
+        "repo": "unsloth/Llama-3.2-3B-Instruct-GGUF",
+        "file": "Llama-3.2-3B-Instruct-F16.gguf",
+        "type": "f16"
+      },
+      "quants": ["fp16", "q8_0", "q6_k", "q5_k_m", "q4_k_m", "q3_k_m", "q2_k"]
+    },
+    {
+      "name": "llama-3.1-8b",
+      "stem": "llama-3.1-8b-instruct",
+      "source": {
+        "repo": "unsloth/Llama-3.1-8B-Instruct-GGUF",
+        "file": "Llama-3.1-8B-Instruct-BF16.gguf",
+        "type": "bf16"
+      },
+      "quants": ["fp16", "q8_0", "q6_k", "q5_k_m", "q4_k_m", "q3_k_m", "q2_k"]
+    }
+  ],
+  "reference_quant": "fp16",
+  "items": {
+    "simple": 400,
+    "multiple": 200,
+    "irrelevance": 240
+  },
+  "temperatures": [0, 0.3, 0.7, 1.0],
+  "samples": 5,
+  "t0_repeats": 2,
+  "seed": 0,
+  "max_tokens": 256,
+  "top_logprobs": 5,
+  "ctx": 4096,
+  "gpu_layers": 99,
+  "parallel": 32,
+  "delete_after_use": true
+}

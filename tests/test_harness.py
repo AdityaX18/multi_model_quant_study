@@ -41,6 +41,17 @@ def test_scoring_simple_item():
     assert score(it, bad)["error"] == "malformed"
 
 
+def test_lenient_grade_accepts_quoted_values_only():
+    it = bfcl.load("simple", limit=2)[1]  # math.factorial(number=5)
+    quoted = call("math_factorial", number="5")
+    assert score(it, quoted)["error"] == "wrong_args"           # strict, like BFCL
+    assert score(it, quoted, lenient=True)["correct"]            # right value, just quoted
+    assert score(it, call("math_factorial", number="6"), lenient=True)["error"] == "wrong_args"
+    assert score(it, call("math_factorial", number="five"), lenient=True)["error"] == "wrong_args"
+    row = score_row(it, {"tool_calls": quoted})
+    assert row["correct"] is False and row["correct_lenient"] is True and row["error_lenient"] == "none"
+
+
 def test_scoring_dotted_names_and_irrelevance():
     it = bfcl.load("simple", limit=2)[1]  # math.factorial(number=5), exposed to the model as math_factorial
     assert score(it, call("math_factorial", number=5))["correct"]
@@ -122,14 +133,16 @@ def test_score_row_counts_unparsed_calls_as_malformed():
     unparsed = {"error": "malformed", "tool_calls": [], "parse_error": "does not match the expected format",
                 "raw_text": '{"name": "f", "parameters": {"a": 1}'}
     # an empty tool_calls list would score an irrelevance item as CORRECT; an unparsed call must not
-    assert score_row(irr, unparsed) == {"correct": False, "error": "malformed", "n_calls": None,
+    assert score_row(irr, unparsed) == {"correct": False, "error": "malformed", "correct_lenient": False,
+                                        "error_lenient": "malformed", "n_calls": None,
                                         "unparsed": True, "unparsed_kind": "invalid_json"}
     legacy = {"error": "request_failed", "tool_calls": [], "request_error": "<HTTPError 500: 'Internal Server Error'>"}
     assert score_row(irr, legacy)["error"] == "malformed"
     network = {"error": "request_failed", "tool_calls": [], "request_error": "URLError(ConnectionRefusedError())"}
     assert score_row(simple, network) is None
     ok = {"error": "none", "tool_calls": call("calculate_triangle_area", base=10, height=5)}
-    assert score_row(simple, ok) == {"correct": True, "error": "none", "n_calls": 1, "unparsed": False,
+    assert score_row(simple, ok) == {"correct": True, "error": "none", "correct_lenient": True,
+                                     "error_lenient": "none", "n_calls": 1, "unparsed": False,
                                      "unparsed_kind": None}
 
 

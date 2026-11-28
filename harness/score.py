@@ -5,6 +5,10 @@ This is a re-implementation of the idea behind BFCL's AST checker, not the offic
 - simple/multiple item: exactly one call, right function, every argument value among the allowed
   values, no unknown arguments, and a missing argument is fine only when "" is an allowed value.
 Strings are compared after lower-casing and dropping spaces and light punctuation, as BFCL does.
+A second, type-lenient grade is stored next to the strict one: a string argument that is valid JSON for an
+allowed value ("5" for 5, "[3, 2]" for [3, 2], "true" for true) counts. BFCL itself is type-strict, so the
+strict grade stays the headline; the lenient one separates "wrong value" from "right value, quoted", which
+Llama models do on about 40% of calls at fp16 and much less at 2-3 bits (Run C).
 Before any number goes public, cross-check a sample against the official `bfcl-eval` checker (Day 2).
 """
 
@@ -30,14 +34,22 @@ def _norm(v):
     return v
 
 
-def _allowed(value, options) -> bool:
+def _allowed(value, options, lenient: bool = False) -> bool:
+    if lenient and isinstance(value, str):
+        try:
+            unquoted = json.loads(value)
+        except (json.JSONDecodeError, ValueError):
+            unquoted = value
+        if not isinstance(unquoted, str) and _allowed(unquoted, options):
+            return True
     nv = _norm(value)
     for opt in options:
         if opt == "":
             continue
         if isinstance(opt, dict) and isinstance(value, dict):
             # nested dict: every key's value must be among that key's allowed values
-            if all(k in opt and _allowed(v, opt[k] if isinstance(opt[k], list) else [opt[k]]) for k, v in value.items()):
+            if all(k in opt and _allowed(v, opt[k] if isinstance(opt[k], list) else [opt[k]], lenient)
+                   for k, v in value.items()):
                 return True
         elif nv == _norm(opt):
             return True
@@ -59,7 +71,7 @@ def parse_calls(tool_calls: list[dict]) -> tuple[list[tuple[str, dict]], bool]:
     return out, malformed
 
 
-def score(item: dict, tool_calls: list[dict]) -> dict:
+def score(item: dict, tool_calls: list[dict], lenient: bool = False) -> dict:
     """Returns {"correct": bool, "error": one of none/called_when_irrelevant/no_call/extra_call/
     malformed/wrong_function/wrong_args}. `error` is the first failure found, in that order."""
     calls, malformed = parse_calls(tool_calls)
@@ -76,7 +88,7 @@ def score(item: dict, tool_calls: list[dict]) -> dict:
         if item["names"].get(name, name) != true_name:
             return {"correct": False, "error": "wrong_function"}
         for k, v in args.items():
-            if k not in allowed or not _allowed(v, allowed[k]):
+            if k not in allowed or not _allowed(v, allowed[k], lenient):
                 return {"correct": False, "error": "wrong_args"}
         for k, options in allowed.items():
             if k not in args and "" not in options:
@@ -131,8 +143,11 @@ def score_row(item: dict, row: dict) -> dict | None:
     if row.get("error") == "request_failed":
         if not str(row.get("request_error", "")).startswith("<HTTPError 500"):
             return None
-        return {"correct": False, "error": "malformed", "n_calls": None, "unparsed": True, "unparsed_kind": "unknown"}
+        return {"correct": False, "error": "malformed", "correct_lenient": False, "error_lenient": "malformed",
+                "n_calls": None, "unparsed": True, "unparsed_kind": "unknown"}
     if row.get("parse_error"):
-        return {"correct": False, "error": "malformed", "n_calls": None, "unparsed": True,
-                "unparsed_kind": unparsed_kind(row.get("raw_text"))}
-    return {**score(item, row["tool_calls"]), "n_calls": len(row["tool_calls"]), "unparsed": False, "unparsed_kind": None}
+        return {"correct": False, "error": "malformed", "correct_lenient": False, "error_lenient": "malformed",
+                "n_calls": None, "unparsed": True, "unparsed_kind": unparsed_kind(row.get("raw_text"))}
+    strict, loose = score(item, row["tool_calls"]), score(item, row["tool_calls"], lenient=True)
+    return {**strict, "correct_lenient": loose["correct"], "error_lenient": loose["error"],
+            "n_calls": len(row["tool_calls"]), "unparsed": False, "unparsed_kind": None}

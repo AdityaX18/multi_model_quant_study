@@ -1,6 +1,32 @@
 # Running the grid on a big GPU (for Deepesh)
 
-## Run C, the last one (Llama family)
+## Perplexity run (the newest one)
+Runs A, B and C are done. This one measures perplexity and KL divergence on plain text (WikiText-2)
+for the same six models and seven levels, so the paper can show what the usual quantization metric says
+next to the tool-calling results. In the same folder as before:
+```bash
+git pull                                   # new code; your results/ folder is not touched
+bash scripts/setup_gpu.sh                  # also builds llama-perplexity (a minute or two); 16 tests should pass
+nohup bash scripts/run_ppl.sh > run_ppl.log 2>&1 &
+tail -f run_ppl.log
+```
+| Config | What | Measurements |
+|---|---|---|
+| `configs/l40_ppl.json` | Qwen2.5 1.5B/3B/7B, Llama 3.2 1B/3B, Llama 3.1 8B; fp16 to q2_k | 42 levels + 6 fp16 self-checks, 100 chunks of 512 tokens each |
+
+Each measurement takes well under a minute on the GPU; nearly all the time is downloading the same GGUF
+files as Runs A-C (about 80 GB for Qwen) and building the Llama levels with llama-quantize, so the total
+depends on your connection. Files are deleted as soon as they are measured. Disk peak about 45 GB: an 8B
+fp16 file, two levels, and the saved fp16 token probabilities (about 7 GB); the script stops at once,
+with a message, if less than 50 GB is free. GPU memory: under 20 GB. No Hugging Face token needed.
+
+Lines to expect: `[perplexity] qwen2.5-1.5b fp16: PPL 9.8, self-KLD 0.0` (the self-check must be ~0),
+then one line per level with PPL, KLD and "same top token" %. At the end a table is printed. If a line
+says WARNING, or the run stops, send me `run_ppl.log` and `results/l40-ppl/ppl-*.log`.
+
+Send back: `results/l40-ppl.tar.gz` (small: numbers and logs only).
+
+## Run C (done)
 Runs A and B are done. Run C repeats the same grid on a second model family, plus a control run that
 goes on at the same time. In the folder you already used for A and B:
 ```bash

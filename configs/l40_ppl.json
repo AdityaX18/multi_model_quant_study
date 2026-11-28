@@ -1,0 +1,107 @@
+{
+  "name": "l40-ppl",
+  "_about": "Perplexity and KL divergence vs fp16 for the same six models and seven levels as Runs A-C. Run: bash scripts/run_ppl.sh",
+  "models": [
+    {
+      "name": "qwen2.5-1.5b",
+      "repo": "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+      "stem": "qwen2.5-1.5b-instruct",
+      "quants": [
+        "fp16",
+        "q8_0",
+        "q6_k",
+        "q5_k_m",
+        "q4_k_m",
+        "q3_k_m",
+        "q2_k"
+      ]
+    },
+    {
+      "name": "qwen2.5-3b",
+      "repo": "Qwen/Qwen2.5-3B-Instruct-GGUF",
+      "stem": "qwen2.5-3b-instruct",
+      "quants": [
+        "fp16",
+        "q8_0",
+        "q6_k",
+        "q5_k_m",
+        "q4_k_m",
+        "q3_k_m",
+        "q2_k"
+      ]
+    },
+    {
+      "name": "qwen2.5-7b",
+      "repo": "Qwen/Qwen2.5-7B-Instruct-GGUF",
+      "stem": "qwen2.5-7b-instruct",
+      "quants": [
+        "fp16",
+        "q8_0",
+        "q6_k",
+        "q5_k_m",
+        "q4_k_m",
+        "q3_k_m",
+        "q2_k"
+      ]
+    },
+    {
+      "name": "llama-3.2-1b",
+      "stem": "llama-3.2-1b-instruct",
+      "source": {
+        "repo": "unsloth/Llama-3.2-1B-Instruct-GGUF",
+        "file": "Llama-3.2-1B-Instruct-F16.gguf",
+        "type": "f16"
+      },
+      "quants": [
+        "fp16",
+        "q8_0",
+        "q6_k",
+        "q5_k_m",
+        "q4_k_m",
+        "q3_k_m",
+        "q2_k"
+      ]
+    },
+    {
+      "name": "llama-3.2-3b",
+      "stem": "llama-3.2-3b-instruct",
+      "source": {
+        "repo": "unsloth/Llama-3.2-3B-Instruct-GGUF",
+        "file": "Llama-3.2-3B-Instruct-F16.gguf",
+        "type": "f16"
+      },
+      "quants": [
+        "fp16",
+        "q8_0",
+        "q6_k",
+        "q5_k_m",
+        "q4_k_m",
+        "q3_k_m",
+        "q2_k"
+      ]
+    },
+    {
+      "name": "llama-3.1-8b",
+      "stem": "llama-3.1-8b-instruct",
+      "source": {
+        "repo": "unsloth/Llama-3.1-8B-Instruct-GGUF",
+        "file": "Llama-3.1-8B-Instruct-BF16.gguf",
+        "type": "bf16"
+      },
+      "quants": [
+        "fp16",
+        "q8_0",
+        "q6_k",
+        "q5_k_m",
+        "q4_k_m",
+        "q3_k_m",
+        "q2_k"
+      ]
+    }
+  ],
+  "reference_quant": "fp16",
+  "ppl_ctx": 512,
+  "ppl_chunks": 100,
+  "gpu_layers": 99,
+  "delete_after_use": true
+}

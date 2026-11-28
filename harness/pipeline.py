@@ -10,6 +10,8 @@ Stages, in order (each one is skipped if its work is already on disk, so re-runn
   score      re-grade every row from the raw output -> scored.jsonl       (harness/score.py)
   analyse    tables and plots -> results/<name>/report/                    (core/analysis.py, YOURS)
   pack       results/<name>.tar.gz, the one file to send back
+  perplexity perplexity + KL divergence vs fp16 on WikiText-2 -> perplexity.jsonl (harness/perplexity.py)
+             not part of the default run; ask for it: `--stages perplexity pack`
 
 Run a subset with --stages, e.g. `--stages score analyse` after fixing the scorer.
 """
@@ -30,9 +32,11 @@ from . import bfcl
 from .fetch_models import quantize_binary, sizes_for
 from .run_grid import count, generate, items_for
 from .score import score_row
+from . import perplexity
 
 ROOT = Path(__file__).resolve().parents[1]
-STAGES = ["check", "preflight", "generate", "score", "analyse", "pack"]
+STAGES = ["check", "preflight", "generate", "score", "analyse", "perplexity", "pack"]
+DEFAULT_STAGES = [s for s in STAGES if s != "perplexity"]
 
 
 def load_config(path: str) -> dict:
@@ -135,6 +139,25 @@ def stage_analyse(out: Path) -> None:
         print(f"[analyse] FAILED ({e!r}); raw results are complete and will still be packed.")
 
 
+def stage_perplexity(cfg: dict, out: Path) -> None:
+    binary = perplexity.perplexity_binary(cfg)
+    if not binary:
+        raise SystemExit("llama-perplexity not found: re-run scripts/setup_gpu.sh, or set LLAMA_PERPLEXITY")
+    meta = out / "meta.json"
+    if not meta.exists():
+        ver = subprocess.run([binary, "--version"], capture_output=True, text=True)
+        gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+                             capture_output=True, text=True) if shutil.which("nvidia-smi") else None
+        meta.write_text(json.dumps({"config": cfg, "machine": platform.platform(),
+                                    "llama_cpp": (ver.stdout + ver.stderr).strip(),
+                                    "gpu": gpu.stdout.strip() if gpu else "none",
+                                    "started": time.strftime("%Y-%m-%d %H:%M:%S")}, indent=1))
+    rows = perplexity.run(cfg, out)
+    t = perplexity.table(rows)
+    (out / "perplexity_table.txt").write_text(t + "\n")
+    print(t)
+
+
 def stage_pack(out: Path) -> None:
     tar = out.parent / f"{out.name}.tar.gz"
     with tarfile.open(tar, "w:gz") as t:
@@ -145,7 +168,7 @@ def stage_pack(out: Path) -> None:
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True)
-    ap.add_argument("--stages", nargs="+", choices=STAGES, default=STAGES)
+    ap.add_argument("--stages", nargs="+", choices=STAGES, default=DEFAULT_STAGES)
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
     out = ROOT / "results" / cfg["name"]
@@ -161,6 +184,8 @@ def main(argv=None) -> None:
         stage_score(out)
     if "analyse" in a.stages:
         stage_analyse(out)
+    if "perplexity" in a.stages:
+        stage_perplexity(cfg, out)
     if "pack" in a.stages:
         stage_pack(out)
     print(f"[pipeline] finished in {(time.time() - t0) / 3600:.2f} h")

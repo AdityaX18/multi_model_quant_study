@@ -25,6 +25,7 @@ Stages: check → preflight → generate → score → analyse → pack. Re-runn
 | `harness/fetch_models.py` | Download GGUF files (Qwen), or build every level from one full-precision file with llama-quantize (Llama) | AI, you read |
 | `harness/run_grid.py` | The loop: model × quant × item × temperature × sample, parallel, resumable; prepares the next level while the GPU works | AI, you read |
 | `harness/pipeline.py` | The one command that runs every stage | AI, you read |
+| `harness/perplexity.py` | Perplexity and KL divergence vs fp16 on WikiText-2 (llama-perplexity), per level | AI, you read |
 | `harness/sustained.py` | Speed under sustained load (TinyBench protocol), separate from accuracy | AI |
 | `core/stats.py` | Wilson, McNemar, Holm, paired bootstrap, flip rate, CDI | **you** |
 | `core/analysis.py` | scored.jsonl → tables and plots | **you** |

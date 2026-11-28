@@ -205,3 +205,61 @@ def test_generate_prepares_next_level_early_and_cleans_up(tmp_path, monkeypatch)
     assert events.index(("obtain", "a", "q4_k_m")) < events.index(("exit", "a-i-fp16.gguf"))
     assert not list((tmp_path / "models" / "t").glob("*.gguf"))  # everything deleted at the end
     assert run_grid.generate(cfg, tmp_path) and len(gen.read_text().splitlines()) == 6  # resume: no repeats
+
+
+def test_perplexity_command_lines():
+    from pathlib import Path
+    from harness.perplexity import ppl_cmd
+    base = ppl_cmd("ppl", Path("m-fp16.gguf"), Path("wiki.raw"), Path("m.kld"), "base", 512, 100, 99)
+    assert base == ["ppl", "-m", "m-fp16.gguf", "-c", "512", "--chunks", "100", "-ngl", "99",
+                    "--kl-divergence-base", "m.kld", "-f", "wiki.raw"]
+    kld = ppl_cmd("ppl", Path("m-q4.gguf"), Path("wiki.raw"), Path("m.kld"), "kld", 512, 100, 99, threads=8)
+    assert kld[-4:] == ["m.kld", "--kl-divergence", "-t", "8"] and "-f" not in kld  # tokens come from the base file
+
+
+def test_perplexity_resume_skips_finished_levels(tmp_path):
+    from harness.perplexity import done_pairs
+    p = tmp_path / "perplexity.jsonl"
+    assert done_pairs(p) == set()
+    p.write_text('{"model": "a", "quant": "fp16", "ok": true}\n{"model": "a", "quant": "q2_k", "ok": false}\n')
+    assert done_pairs(p) == {("a", "fp16")}  # a level whose numbers could not be read is redone
+
+
+# real output of llama-perplexity (commit f3b407c), Qwen2.5-0.5B: fp16 base run, then q2_k vs that base
+_PPL_BASE_OUT = """0.01.677.382 I perplexity: calculating perplexity over 4 chunks, n_ctx=512, batch_size=2048, n_seq=4
+[1]9.9556,[2]13.5408,[3]13.6461,[4]13.5207,
+0.21.674.401 I Final estimate: PPL = 13.5207 +/- 1.25977
+"""
+_PPL_KLD_OUT = """====== Perplexity statistics ======
+Mean PPL(Q)                   :  15.574475 ±   1.487248
+Mean PPL(base)                :  13.422856 ±   1.233592
+Cor(ln(PPL(Q)), ln(PPL(base))):  97.60%
+Mean ln(PPL(Q)/PPL(base))     :   0.148674 ±   0.020819
+Mean PPL(Q)/PPL(base)         :   1.160295 ±   0.024156
+Mean PPL(Q)-PPL(base)         :   2.151619 ±   0.390201
+
+====== KL divergence statistics ======
+Mean    KLD:   0.132137 ±   0.006765
+Maximum KLD:   3.240538
+99.9%   KLD:   2.154147
+99.0%   KLD:   0.866545
+Median  KLD:   0.075714
+ 0.1%   KLD:   0.000015
+
+====== Token probability statistics ======
+Mean    Δp: -2.092 ± 0.320 %
+99.9%   Δp: 44.634%
+RMS Δp    : 10.440 ± 0.773 %
+Same top p: 82.157 ± 1.199 %
+"""
+
+
+def test_perplexity_output_parser():
+    from harness.perplexity import parse_output
+    assert parse_output(_PPL_BASE_OUT) == {"ppl": 13.5207, "ppl_err": 1.25977}
+    r = parse_output(_PPL_KLD_OUT)
+    assert (r["ppl"], r["ppl_base"], r["ppl_ratio"]) == (15.574475, 13.422856, 1.160295)
+    assert (r["kld_mean"], r["kld_mean_err"], r["kld_median"], r["kld_p99"]) == (0.132137, 0.006765, 0.075714, 0.866545)
+    assert r["kld_p999"] == 2.154147  # not confused with the 0.1% line
+    assert (r["same_top_pct"], r["same_top_pct_err"]) == (82.157, 1.199)
+    assert parse_output("garbage") == {}
